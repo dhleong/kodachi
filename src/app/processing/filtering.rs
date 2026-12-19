@@ -17,40 +17,39 @@ pub fn process_ansi_byte_ranges(
     let mut in_csi = false;
     let mut ansi_start = 0usize;
 
-    let raw = std::str::from_utf8(bytes).unwrap();
-    for (index, ch) in raw.char_indices() {
-        match (ch.is_ascii(), ch as u8, maybe_csi, in_csi) {
+    for (index, byte) in bytes.iter().enumerate() {
+        match (byte, maybe_csi, in_csi) {
             // ESC (resets the state always)
-            (true, 0x1b, _, _) => {
+            (0x1b, _, _) => {
                 maybe_csi = true;
                 in_csi = false;
                 ansi_start = index;
             }
 
-            (true, b'[', true, false) => {
+            (b'[', true, false) => {
                 maybe_csi = false;
                 in_csi = true;
             }
 
             // Non-CSI escape (eg ESC 7, ESC ( B): skip intermediates, then end
-            (true, 0x20..=0x2f, true, false) => {}
-            (true, 0x30..=0x7e, true, false) => {
+            (0x20..=0x2f, true, false) => {}
+            (0x30..=0x7e, true, false) => {
                 maybe_csi = false;
                 f(ansi_start, index);
             }
 
             // CSI parameter/intermediate bytes
-            (true, 0x20..=0x3f, false, true) => {}
+            (0x20..=0x3f, false, true) => {}
 
             // Detect ending
-            (true, as_byte, false, true) if (0x40..=0x7e).contains(&as_byte) => {
+            (0x40..=0x7e, false, true) => {
                 in_csi = false;
 
                 f(ansi_start, index);
             }
 
             // Malformed: let the handler consume whatever it is  and reset state
-            (_, _, true, _) | (_, _, _, true) => {
+            (_, true, _) | (_, _, true) => {
                 maybe_csi = false;
                 in_csi = false;
                 // NOTE: We don't give it the current character in the ansi
