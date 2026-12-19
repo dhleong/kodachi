@@ -241,10 +241,13 @@ impl TextProcessor {
         id: MatcherId,
         on_transform: R,
     ) {
-        self.matchers.push(RegisteredMatcher {
-            id,
-            mutator: TextMutator::Transform(Box::new(on_transform)),
-        })
+        self.matchers.insert(
+            0,
+            RegisteredMatcher {
+                id,
+                mutator: TextMutator::Transform(Box::new(on_transform)),
+            },
+        )
     }
 
     pub fn register_matcher<R: 'static + FnMut(MatchContext) -> io::Result<()> + Send>(
