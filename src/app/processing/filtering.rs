@@ -3,6 +3,9 @@ use bytes::{BufMut, BytesMut};
 use crate::app::processing::ansi::Ansi;
 
 pub fn filter_non_color_ansi(ansi: Ansi) -> Ansi {
+    // NOTE: This is kinda quick and dirty. There are surely other
+    // sequences that it would be nice of us to filter out, but
+    // this is pretty cheap in the common case where nothing needs doing.
     let bytes = ansi.into_inner();
 
     let mut maybe_csi = false;
@@ -15,25 +18,24 @@ pub fn filter_non_color_ansi(ansi: Ansi) -> Ansi {
 
     let raw = std::str::from_utf8(&bytes).unwrap();
     for (index, ch) in raw.char_indices() {
-        match (ch as u8, maybe_csi, in_csi) {
+        match (ch.is_ascii(), ch as u8, maybe_csi, in_csi) {
             // ESC
-            (0x1b, false, false) => {
+            (true, 0x1b, false, false) => {
                 maybe_csi = true;
                 in_csi = false;
                 ansi_start = index;
             }
 
-            (b'[', true, false) => {
+            (true, b'[', true, false) => {
                 maybe_csi = false;
                 in_csi = true;
             }
 
             // Detect ending
-            (as_byte, false, true) if (0x40..0x7E).contains(&as_byte) => {
+            (true, as_byte, false, true) if (0x40..0x7E).contains(&as_byte) => {
                 in_csi = false;
 
-                // TODO: was it color?
-                let was_color = false;
+                let was_color = ch == 'm';
                 if !was_color {
                     mutated = true;
                     result.put_slice(&bytes[range_start..ansi_start]);
@@ -64,10 +66,26 @@ mod test {
         }
 
         #[test]
+        fn color_preserved() {
+            assert_eq!(
+                filter_non_color_ansi(Ansi::from("\x1b[32m")),
+                Ansi::from("\x1b[32m")
+            )
+        }
+
+        #[test]
         fn ansi_in_middle() {
             assert_eq!(
                 filter_non_color_ansi(Ansi::from("amity\x1b[2Jblight")),
                 Ansi::from("amityblight")
+            )
+        }
+
+        #[test]
+        fn color_in_middle() {
+            assert_eq!(
+                filter_non_color_ansi(Ansi::from("amity\x1b[32mblight")),
+                Ansi::from("amity\x1b[32mblight")
             )
         }
     }
