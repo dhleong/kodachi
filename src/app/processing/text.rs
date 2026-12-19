@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     io,
     sync::{Arc, Mutex},
 };
@@ -10,11 +11,13 @@ use crate::{
     app::{
         clearable::Clearable,
         matchers::{MatchResult, MatchedResult, Matcher},
+        processing::filtering::filter_non_color_ansi,
         Id,
     },
     cli::ui::UiState,
     daemon::{
         channel::RespondedChannel,
+        commands::ConnectionFeature,
         notifications::{DaemonNotification, MatchContext},
     },
 };
@@ -30,14 +33,33 @@ type LineHandler = dyn Fn(&mut Ansi) -> io::Result<()> + Send;
 pub enum MatcherId {
     Handler(Id),
     Prompt { group: Id, index: usize },
+    NonColorAnsiFilter,
+}
+
+struct ConfiguredMatcher {
+    matcher: Matcher,
+    mode: MatcherMode,
+    on_match: Box<MatchHandler>,
+}
+
+enum TextMutator {
+    Matcher(ConfiguredMatcher),
+    Transform(Box<dyn Fn(Ansi) -> Ansi + Send>),
+}
+
+impl TextMutator {
+    fn perform(&self, text: Ansi) -> MatchResult {
+        match self {
+            TextMutator::Matcher(configured) => configured.matcher.try_match(text),
+            TextMutator::Transform(transform) => MatchResult::Ignored(transform(text)),
+        }
+    }
 }
 
 struct RegisteredMatcher {
     #[allow(dead_code)]
     id: MatcherId,
-    matcher: Matcher,
-    mode: MatcherMode,
-    on_match: Box<MatchHandler>,
+    mutator: TextMutator,
 }
 
 struct RegisteredLineProcessor {
@@ -107,6 +129,24 @@ pub trait ProcessorOutputReceiverFactory: Clone + Send {
 }
 
 impl TextProcessor {
+    pub fn set_features(&mut self, features: HashSet<ConnectionFeature>) {
+        let is_stripping = self
+            .matchers
+            .iter()
+            .any(|p| p.id == MatcherId::NonColorAnsiFilter);
+        let strip_non_color = features.contains(&ConnectionFeature::FilterNonColorAnsi);
+        match (strip_non_color, is_stripping) {
+            (true, true) | (false, false) => {} // nop
+            (false, true) => {
+                self.matchers
+                    .retain(|p| p.id != MatcherId::NonColorAnsiFilter);
+            }
+            (true, false) => {
+                self.register_transform(MatcherId::NonColorAnsiFilter, filter_non_color_ansi);
+            }
+        }
+    }
+
     pub fn process<R: ProcessorOutputReceiver>(
         &mut self,
         mut bytes: Bytes,
@@ -196,6 +236,17 @@ impl TextProcessor {
         Ok(())
     }
 
+    fn register_transform<R: 'static + Fn(Ansi) -> Ansi + Send>(
+        &mut self,
+        id: MatcherId,
+        on_transform: R,
+    ) {
+        self.matchers.push(RegisteredMatcher {
+            id,
+            mutator: TextMutator::Transform(Box::new(on_transform)),
+        })
+    }
+
     pub fn register_matcher<R: 'static + FnMut(MatchContext) -> io::Result<()> + Send>(
         &mut self,
         id: MatcherId,
@@ -205,9 +256,11 @@ impl TextProcessor {
     ) {
         self.matchers.push(RegisteredMatcher {
             id,
-            matcher,
-            mode,
-            on_match: Box::new(on_match),
+            mutator: TextMutator::Matcher(ConfiguredMatcher {
+                matcher,
+                mode,
+                on_match: Box::new(on_match),
+            }),
         })
     }
 
@@ -238,10 +291,14 @@ impl TextProcessor {
 
     fn perform_match(&mut self, mut to_match: Ansi, mode: MatcherMode) -> PerformMatchResult<'_> {
         for m in &mut self.matchers {
-            if mode < m.mode {
-                continue;
+            // This feels a little gross...
+            if let TextMutator::Matcher(matcher) = &m.mutator {
+                if mode < matcher.mode {
+                    continue;
+                }
             }
-            to_match = match m.matcher.try_match(to_match) {
+
+            to_match = match m.mutator.perform(to_match) {
                 MatchResult::Ignored(ansi) => ansi,
                 MatchResult::Matched(matched) => {
                     return PerformMatchResult::Matched(m, matched);
@@ -259,14 +316,19 @@ impl TextProcessor {
     ) -> io::Result<Option<Ansi>> {
         match self.perform_match(to_match, mode) {
             PerformMatchResult::Matched(
-                handler,
+                RegisteredMatcher {
+                    mutator: TextMutator::Matcher(m),
+                    ..
+                },
                 MatchedResult {
                     context, remaining, ..
                 },
             ) => {
-                (handler.on_match)(context)?;
+                (m.on_match)(context)?;
                 Ok(remaining)
             }
+
+            PerformMatchResult::Matched(_, MatchedResult { remaining, .. }) => Ok(remaining),
 
             PerformMatchResult::Ignored(text) => Ok(Some(text)),
         }

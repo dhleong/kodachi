@@ -10,6 +10,9 @@ pub fn apply_config(connection: &mut ConnectionState, config: &ConnectionConfig)
     if let Some(enable_auto_prompts) = config.auto_prompts {
         ui_state.is_auto_prompt_enabled = enable_auto_prompts;
     }
+
+    let mut processor = connection.processor.lock().unwrap();
+    processor.set_features(config.features.clone());
 }
 
 pub async fn handle(

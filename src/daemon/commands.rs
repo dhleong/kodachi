@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use serde::Deserialize;
 
 use crate::{
@@ -9,6 +11,15 @@ use crate::{
 };
 
 use super::protocol::cursors::HistoryCursor;
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionFeature {
+    /// By default, kodachi doesn't look at ANSI control codes, except to
+    /// strip them for trigger matching. Pass this if you want to non-color codes, like esc[2J to
+    /// clear the screen, to be removed from the `ansi` keys you receive
+    FilterNonColorAnsi,
+}
 
 #[derive(Debug, Deserialize)]
 pub struct Identify {
@@ -41,6 +52,9 @@ pub enum AliasReplacement {
 #[derive(Debug, Default, Deserialize, PartialEq, Eq)]
 pub struct ConnectionConfig {
     pub auto_prompts: Option<bool>,
+
+    #[serde(default)]
+    pub features: HashSet<ConnectionFeature>,
 
     /// If provided, output from this connection will be
     /// persisted to a file with the given key. Key selection

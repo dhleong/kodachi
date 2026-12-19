@@ -179,6 +179,12 @@ impl From<Ansi> for Bytes {
     }
 }
 
+impl From<Bytes> for Ansi {
+    fn from(val: Bytes) -> Self {
+        Ansi::from_bytes(val)
+    }
+}
+
 impl Add for Ansi {
     type Output = Ansi;
 
@@ -281,21 +287,21 @@ fn strip_ansi(bytes: Bytes) -> AnsiStripped {
     let mut range_start = 0usize;
 
     for (index, ch) in raw.char_indices() {
-        match (ch as u8, maybe_csi, in_csi) {
+        match (ch.is_ascii(), ch as u8, maybe_csi, in_csi) {
             // ESC
-            (0x1b, false, false) => {
+            (true, 0x1b, false, false) => {
                 maybe_csi = true;
                 in_csi = false;
                 range_start = index;
             }
 
-            (b'[', true, false) => {
+            (true, b'[', true, false) => {
                 maybe_csi = false;
                 in_csi = true;
             }
 
             // Detect ending
-            (as_byte, false, true) => {
+            (true, as_byte, false, true) => {
                 if (0x40..0x7E).contains(&as_byte) {
                     in_csi = false;
                     ansi_ranges.push(range_start..index + 1);
