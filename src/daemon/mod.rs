@@ -4,7 +4,7 @@ use std::{
 };
 
 pub mod channel;
-mod commands;
+pub mod commands;
 pub mod handlers;
 pub mod input;
 pub mod notifications;

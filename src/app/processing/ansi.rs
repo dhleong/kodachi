@@ -6,6 +6,8 @@ use std::{
 
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 
+use crate::app::processing::filtering::process_ansi_byte_ranges;
+
 // Represents a mutable Bytes string containing Ansi sequences. Because it is mutable,
 // and expected to be used for *constructing* Ansi instances, it *may* contain invalid
 // ansi or utf8 sequences.
@@ -179,6 +181,12 @@ impl From<Ansi> for Bytes {
     }
 }
 
+impl From<Bytes> for Ansi {
+    fn from(val: Bytes) -> Self {
+        Ansi::from_bytes(val)
+    }
+}
+
 impl Add for Ansi {
     type Output = Ansi;
 
@@ -206,6 +214,10 @@ impl Ansi {
             bytes,
             stripped: None,
         }
+    }
+
+    pub fn as_bytes_ref(&self) -> &Bytes {
+        &self.bytes
     }
 
     pub fn as_bytes(&self) -> Bytes {
@@ -268,51 +280,31 @@ impl Ansi {
 }
 
 fn strip_ansi(bytes: Bytes) -> AnsiStripped {
-    // NOTE: It'd be nice if we could reuse Bytes ranges from self.bytes to avoid excessive
-    // copying---esp if there is actually no Ansi in self.bytes
-    // NOTE: We not need maximally_as_utf8 here, as we are only called from Ansi, which *must*
+    // NOTE: We don't' need maximally_as_utf8 here, as we are only called from Ansi, which *must*
     // have valid utf8 bytes.
-    let raw = std::str::from_utf8(&bytes).unwrap();
-    let mut without_ansi = String::new();
+    let mut without_ansi = BytesMut::new();
     let mut ansi_ranges = Vec::new();
-
-    let mut maybe_csi = false;
-    let mut in_csi = false;
     let mut range_start = 0usize;
 
-    for (index, ch) in raw.char_indices() {
-        match (ch as u8, maybe_csi, in_csi) {
-            // ESC
-            (0x1b, false, false) => {
-                maybe_csi = true;
-                in_csi = false;
-                range_start = index;
-            }
+    let result = process_ansi_byte_ranges(&bytes, |ansi_start, ansi_end| {
+        without_ansi.put_slice(&bytes[range_start..ansi_start]);
+        ansi_ranges.push(ansi_start..ansi_end + 1);
+        range_start = ansi_end + 1;
+    });
 
-            (b'[', true, false) => {
-                maybe_csi = false;
-                in_csi = true;
-            }
-
-            // Detect ending
-            (as_byte, false, true) => {
-                if (0x40..0x7E).contains(&as_byte) {
-                    in_csi = false;
-                    ansi_ranges.push(range_start..index + 1);
-                }
-            }
-
-            _ => {
-                without_ansi.push(ch);
-            }
-        };
-    }
+    let value = if ansi_ranges.is_empty() {
+        // No ANSI; just use the original bytes
+        bytes.clone()
+    } else {
+        without_ansi.put_slice(&bytes[range_start..bytes.len()]);
+        Bytes::from(without_ansi)
+    };
 
     AnsiStripped {
-        value: Bytes::from(without_ansi),
+        value,
         original: bytes,
         ansi_ranges,
-        has_incomplete: in_csi || maybe_csi,
+        has_incomplete: result.maybe_incomplete,
     }
 }
 
@@ -404,6 +396,16 @@ mod tests {
         assert_eq!(AnsiMut::from("grayskull\x1b").has_incomplete_code(), true);
         assert_eq!(AnsiMut::from("grayskull\x1b[").has_incomplete_code(), true);
         assert_eq!(AnsiMut::from("grayskull\x1b[3").has_incomplete_code(), true);
+        assert_eq!(AnsiMut::from("grayskull\x1b(").has_incomplete_code(), true);
+        assert_eq!(
+            AnsiMut::from("grayskull\x1b(B").has_incomplete_code(),
+            false
+        );
+        assert_eq!(AnsiMut::from("gray\x1b7skull").has_incomplete_code(), false);
+        assert_eq!(
+            AnsiMut::from("gray\x1b[3~skull").has_incomplete_code(),
+            false
+        );
         assert_eq!(
             AnsiMut::from("grayskull\x1b[32").has_incomplete_code(),
             true

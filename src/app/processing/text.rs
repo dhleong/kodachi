@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     io,
     sync::{Arc, Mutex},
 };
@@ -10,11 +11,13 @@ use crate::{
     app::{
         clearable::Clearable,
         matchers::{MatchResult, MatchedResult, Matcher},
+        processing::filtering::filter_non_color_ansi,
         Id,
     },
     cli::ui::UiState,
     daemon::{
         channel::RespondedChannel,
+        commands::ConnectionFeature,
         notifications::{DaemonNotification, MatchContext},
     },
 };
@@ -30,14 +33,54 @@ type LineHandler = dyn Fn(&mut Ansi) -> io::Result<()> + Send;
 pub enum MatcherId {
     Handler(Id),
     Prompt { group: Id, index: usize },
+    NonColorAnsiFilter,
+}
+
+impl MatcherId {
+    fn is_owned_by_features(&self) -> bool {
+        match self {
+            MatcherId::Handler(..) => false,
+            MatcherId::Prompt { .. } => false,
+            MatcherId::NonColorAnsiFilter => true,
+        }
+    }
+}
+
+struct ConfiguredMatcher {
+    matcher: Matcher,
+    mode: MatcherMode,
+    on_match: Box<MatchHandler>,
+}
+
+enum TextMutator {
+    Matcher(ConfiguredMatcher),
+    Transform(Box<dyn Fn(Ansi) -> Ansi + Send>),
+}
+
+impl TextMutator {
+    fn perform(&mut self, text: Ansi, mode: MatcherMode) -> PerformMutateResult<'_> {
+        match self {
+            TextMutator::Matcher(configured) => {
+                if mode < configured.mode {
+                    return PerformMutateResult::Ignored(text);
+                }
+                match configured.matcher.try_match(text) {
+                    MatchResult::Ignored(ansi) => PerformMutateResult::Ignored(ansi),
+                    MatchResult::Matched(matched) => {
+                        PerformMutateResult::Matched(configured, matched)
+                    }
+                }
+            }
+
+            TextMutator::Transform(transform) => PerformMutateResult::Ignored(transform(text)),
+        }
+    }
 }
 
 struct RegisteredMatcher {
     #[allow(dead_code)]
     id: MatcherId,
-    matcher: Matcher,
-    mode: MatcherMode,
-    on_match: Box<MatchHandler>,
+    mutator: TextMutator,
 }
 
 struct RegisteredLineProcessor {
@@ -46,7 +89,7 @@ struct RegisteredLineProcessor {
 
 #[derive(Default)]
 pub struct TextProcessor {
-    matchers: Vec<RegisteredMatcher>,
+    mutators: Vec<RegisteredMatcher>,
     processors: Vec<RegisteredLineProcessor>,
     auto_prompt_processor: Option<RegisteredLineProcessor>,
     pending_line: AnsiMut,
@@ -84,14 +127,14 @@ pub trait ProcessorOutputReceiver {
     fn notification(&mut self, notification: DaemonNotification) -> io::Result<()>;
 }
 
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum MatcherMode {
     PartialLine,
     FullLine,
 }
 
-enum PerformMatchResult<'a> {
-    Matched(&'a mut RegisteredMatcher, MatchedResult),
+enum PerformMutateResult<'a> {
+    Matched(&'a mut ConfiguredMatcher, MatchedResult),
     Ignored(Ansi),
 }
 
@@ -107,6 +150,24 @@ pub trait ProcessorOutputReceiverFactory: Clone + Send {
 }
 
 impl TextProcessor {
+    pub fn set_features(&mut self, features: HashSet<ConnectionFeature>) {
+        let is_stripping = self
+            .mutators
+            .iter()
+            .any(|p| p.id == MatcherId::NonColorAnsiFilter);
+        let strip_non_color = features.contains(&ConnectionFeature::FilterNonColorAnsi);
+        match (strip_non_color, is_stripping) {
+            (true, true) | (false, false) => {} // nop
+            (false, true) => {
+                self.mutators
+                    .retain(|p| p.id != MatcherId::NonColorAnsiFilter);
+            }
+            (true, false) => {
+                self.register_transform(MatcherId::NonColorAnsiFilter, filter_non_color_ansi);
+            }
+        }
+    }
+
     pub fn process<R: ProcessorOutputReceiver>(
         &mut self,
         mut bytes: Bytes,
@@ -181,7 +242,7 @@ impl TextProcessor {
             (MatcherMode::PartialLine, self.pending_line.clone().take())
         };
 
-        let to_print = self.perform_and_handle_match(to_match, match_mode)?;
+        let to_print = self.perform_and_handle_mutate(to_match, match_mode)?;
 
         if let Some(to_print) = to_print {
             receiver.text(to_print)?;
@@ -196,6 +257,20 @@ impl TextProcessor {
         Ok(())
     }
 
+    fn register_transform<R: 'static + Fn(Ansi) -> Ansi + Send>(
+        &mut self,
+        id: MatcherId,
+        on_transform: R,
+    ) {
+        self.mutators.insert(
+            0,
+            RegisteredMatcher {
+                id,
+                mutator: TextMutator::Transform(Box::new(on_transform)),
+            },
+        )
+    }
+
     pub fn register_matcher<R: 'static + FnMut(MatchContext) -> io::Result<()> + Send>(
         &mut self,
         id: MatcherId,
@@ -203,11 +278,13 @@ impl TextProcessor {
         mode: MatcherMode,
         on_match: R,
     ) {
-        self.matchers.push(RegisteredMatcher {
+        self.mutators.push(RegisteredMatcher {
             id,
-            matcher,
-            mode,
-            on_match: Box::new(on_match),
+            mutator: TextMutator::Matcher(ConfiguredMatcher {
+                matcher,
+                mode,
+                on_match: Box::new(on_match),
+            }),
         })
     }
 
@@ -236,39 +313,37 @@ impl TextProcessor {
         Ok(())
     }
 
-    fn perform_match(&mut self, mut to_match: Ansi, mode: MatcherMode) -> PerformMatchResult<'_> {
-        for m in &mut self.matchers {
-            if mode < m.mode {
-                continue;
-            }
-            to_match = match m.matcher.try_match(to_match) {
-                MatchResult::Ignored(ansi) => ansi,
-                MatchResult::Matched(matched) => {
-                    return PerformMatchResult::Matched(m, matched);
-                }
+    fn perform_mutate(&mut self, mut to_match: Ansi, mode: MatcherMode) -> PerformMutateResult<'_> {
+        for m in &mut self.mutators {
+            to_match = match m.mutator.perform(to_match, mode) {
+                // Keep looping over the (possibly mutated) Ansi
+                PerformMutateResult::Ignored(ansi) => ansi,
+
+                // If we Matched, that's an early stop signal
+                matched @ PerformMutateResult::Matched(..) => return matched,
             }
         }
 
-        PerformMatchResult::Ignored(to_match)
+        PerformMutateResult::Ignored(to_match)
     }
 
-    fn perform_and_handle_match(
+    fn perform_and_handle_mutate(
         &mut self,
         to_match: Ansi,
         mode: MatcherMode,
     ) -> io::Result<Option<Ansi>> {
-        match self.perform_match(to_match, mode) {
-            PerformMatchResult::Matched(
-                handler,
+        match self.perform_mutate(to_match, mode) {
+            PerformMutateResult::Matched(
+                m,
                 MatchedResult {
                     context, remaining, ..
                 },
             ) => {
-                (handler.on_match)(context)?;
+                (m.on_match)(context)?;
                 Ok(remaining)
             }
 
-            PerformMatchResult::Ignored(text) => Ok(Some(text)),
+            PerformMutateResult::Ignored(text) => Ok(Some(text)),
         }
     }
 
@@ -279,7 +354,7 @@ impl TextProcessor {
         let mut full_line = self.pending_line.take();
 
         self.perform_processing(&mut full_line)?;
-        self.perform_and_handle_match(full_line, MatcherMode::FullLine)?;
+        self.perform_and_handle_mutate(full_line, MatcherMode::FullLine)?;
 
         Ok(())
     }
@@ -287,7 +362,8 @@ impl TextProcessor {
 
 impl Clearable for TextProcessor {
     fn clear(&mut self) {
-        self.matchers.clear();
+        // Retain any mutators owned by set_features so we don't lose 'em
+        self.mutators.retain(|m| m.id.is_owned_by_features());
     }
 }
 
