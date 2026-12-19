@@ -10,9 +10,6 @@ pub fn process_ansi_byte_ranges(
     bytes: &Bytes,
     mut f: impl FnMut(usize, usize),
 ) -> ProcessAnsiResult {
-    // NOTE: This is kinda quick and dirty. There are surely other
-    // sequences that it would be nice of us to filter out, but
-    // this is pretty cheap in the common case where nothing needs doing.
     let mut maybe_csi = false;
     let mut in_csi = false;
     let mut ansi_start = 0usize;
@@ -48,7 +45,7 @@ pub fn process_ansi_byte_ranges(
                 f(ansi_start, index);
             }
 
-            // Malformed: let the handler consume whatever it is  and reset state
+            // Malformed: let the handler consume whatever it is and reset state
             (_, true, _) | (_, _, true) => {
                 maybe_csi = false;
                 in_csi = false;
@@ -69,10 +66,6 @@ pub fn process_ansi_byte_ranges(
 }
 
 pub fn filter_non_color_ansi(ansi: Ansi) -> Ansi {
-    // NOTE: This is kinda quick and dirty. There are surely other
-    // sequences that it would be nice of us to filter out, but
-    // this is pretty cheap in the common case where nothing needs doing.
-
     let mut range_start = 0usize;
 
     let mut filtered = BytesMut::new();
