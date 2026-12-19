@@ -286,7 +286,7 @@ fn strip_ansi(bytes: Bytes) -> AnsiStripped {
     let mut ansi_ranges = Vec::new();
     let mut range_start = 0usize;
 
-    let result = process_ansi_byte_ranges(&bytes, |_ch, ansi_start, ansi_end| {
+    let result = process_ansi_byte_ranges(&bytes, |ansi_start, ansi_end| {
         without_ansi.put_slice(&bytes[range_start..ansi_start]);
         ansi_ranges.push(ansi_start..ansi_end + 1);
         range_start = ansi_end + 1;
@@ -396,6 +396,16 @@ mod tests {
         assert_eq!(AnsiMut::from("grayskull\x1b").has_incomplete_code(), true);
         assert_eq!(AnsiMut::from("grayskull\x1b[").has_incomplete_code(), true);
         assert_eq!(AnsiMut::from("grayskull\x1b[3").has_incomplete_code(), true);
+        assert_eq!(AnsiMut::from("grayskull\x1b(").has_incomplete_code(), true);
+        assert_eq!(
+            AnsiMut::from("grayskull\x1b(B").has_incomplete_code(),
+            false
+        );
+        assert_eq!(AnsiMut::from("gray\x1b7skull").has_incomplete_code(), false);
+        assert_eq!(
+            AnsiMut::from("gray\x1b[3~skull").has_incomplete_code(),
+            false
+        );
         assert_eq!(
             AnsiMut::from("grayskull\x1b[32").has_incomplete_code(),
             true
