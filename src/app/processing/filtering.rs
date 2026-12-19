@@ -18,6 +18,11 @@ pub fn process_ansi_byte_ranges(
         match (byte, maybe_csi, in_csi) {
             // ESC (resets the state always)
             (0x1b, _, _) => {
+                if maybe_csi || in_csi {
+                    // Another brand of malformed sequence
+                    f(ansi_start, index - 1)
+                }
+
                 maybe_csi = true;
                 in_csi = false;
                 ansi_start = index;
