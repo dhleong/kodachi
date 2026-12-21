@@ -19,10 +19,10 @@ pub struct MatchedText {
 
 impl MatchedText {
     pub fn from(mut ansi: Ansi) -> Self {
-        return MatchedText {
-            ansi: (&ansi).to_string(),
+        MatchedText {
+            ansi: ansi.to_string(),
             plain: ansi.strip_ansi().to_string(),
-        };
+        }
     }
 }
 
@@ -31,6 +31,7 @@ pub struct MatchContext {
     pub named: HashMap<String, MatchedText>,
     pub indexed: HashMap<usize, MatchedText>,
     pub full_match_range: Range<usize>,
+    pub is_partial_line: bool,
 }
 
 impl MatchContext {

@@ -1,6 +1,6 @@
 use crate::{
     app::{
-        matchers::MatcherSpec,
+        matchers::{Matcher, MatcherSpec},
         processing::text::{MatcherId, MatcherMode},
         Id, LockableState,
     },
@@ -30,7 +30,7 @@ pub async fn handle(
         return;
     };
 
-    let compiled = match matcher.try_into() {
+    let compiled: Matcher = match matcher.try_into() {
         Ok(compiled) => compiled,
         Err(e) => {
             channel.respond(DaemonResponse::ErrorResult {
@@ -40,11 +40,16 @@ pub async fn handle(
         }
     };
 
+    let allow_partial_lines = compiled.options.check_partial_lines;
     let mut receiver = channel.for_connection(connection_id);
     processor_ref.lock().unwrap().register_matcher(
         MatcherId::Handler(handler_id),
         compiled,
-        MatcherMode::FullLine,
+        if allow_partial_lines {
+            MatcherMode::PartialLine
+        } else {
+            MatcherMode::FullLine
+        },
         move |context| {
             receiver.notify(DaemonNotification::TriggerMatched {
                 handler_id,

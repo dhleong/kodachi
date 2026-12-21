@@ -74,6 +74,7 @@ mod tests {
             named: Default::default(),
             indexed: HashMap::from([(1, MatchedText::from("Grayskull".into()))]),
             full_match_range: 0..1,
+            is_partial_line: false,
         });
         assert_eq!(formatted, "activate Grayskull");
     }
@@ -88,6 +89,7 @@ mod tests {
             named: Default::default(),
             indexed: Default::default(),
             full_match_range: 0..1,
+            is_partial_line: false,
         });
         assert_eq!(formatted, "give $3.50");
     }
@@ -105,6 +107,7 @@ mod tests {
             ]),
             indexed: Default::default(),
             full_match_range: 0..1,
+            is_partial_line: false,
         });
         assert_eq!(formatted, "honor Grayskull");
     }

@@ -3,7 +3,10 @@ use std::collections::HashMap;
 use regex::{Captures, Regex, RegexBuilder};
 use serde::Deserialize;
 
-use crate::daemon::notifications::{MatchContext, MatchedText};
+use crate::{
+    app::processing::text::MatcherMode,
+    daemon::notifications::{MatchContext, MatchedText},
+};
 
 use self::simple::build_simple_matcher_regex;
 
@@ -15,6 +18,9 @@ pub(crate) mod simple;
 pub struct MatcherOptions {
     #[serde(default)]
     pub consume: bool,
+
+    #[serde(default)]
+    pub check_partial_lines: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -56,10 +62,10 @@ pub struct Matcher {
 }
 
 impl Matcher {
-    pub fn try_match(&self, subject: Ansi) -> MatchResult {
+    pub fn try_match(&self, subject: Ansi, mode: MatcherMode) -> MatchResult {
         let stripped: AnsiStripped = subject.trim_trailing_newlines().strip_ansi();
         if let Some(found) = self.pattern.captures(&stripped) {
-            let context = self.extract_match_context(&stripped, found);
+            let context = self.extract_match_context(&stripped, found, mode);
 
             let mut remaining = if self.options.consume {
                 subject.without_stripped_match_range(&stripped, context.full_match_range.clone())
@@ -86,7 +92,12 @@ impl Matcher {
         MatchResult::Ignored(subject)
     }
 
-    fn extract_match_context(&self, stripped: &AnsiStripped, captures: Captures) -> MatchContext {
+    fn extract_match_context(
+        &self,
+        stripped: &AnsiStripped,
+        captures: Captures,
+        mode: MatcherMode,
+    ) -> MatchContext {
         let mut named = HashMap::default();
         let mut indexed = HashMap::default();
 
@@ -109,6 +120,7 @@ impl Matcher {
             named,
             indexed,
             full_match_range: captures.get(0).unwrap().range(),
+            is_partial_line: mode == MatcherMode::PartialLine,
         }
     }
 }
@@ -156,7 +168,7 @@ mod tests {
         let matcher: Matcher = spec.try_into().unwrap();
         if let MatchResult::Matched(MatchedResult {
             remaining, context, ..
-        }) = matcher.try_match(input.into())
+        }) = matcher.try_match(input.into(), MatcherMode::FullLine)
         {
             assert_eq!(&remaining.unwrap()[..], "say 'anything'");
             assert_eq!(&context.indexed[&0].plain, "say 'anything'");
@@ -177,7 +189,7 @@ mod tests {
         let matcher: Matcher = spec.try_into().unwrap();
         if let MatchResult::Matched(MatchedResult {
             remaining, context, ..
-        }) = matcher.try_match(input.into())
+        }) = matcher.try_match(input.into(), MatcherMode::FullLine)
         {
             assert_eq!(&remaining.unwrap()[..], "say '\x1b[32manything\x1b[m'");
             assert_eq!(&context.indexed[&0].ansi, "say '\x1b[32manything\x1b[m'");
@@ -202,7 +214,7 @@ mod tests {
             remaining: Some(remaining),
             context,
             ..
-        }) = matcher.try_match(input.into())
+        }) = matcher.try_match(input.into(), MatcherMode::FullLine)
         {
             assert_eq!(&remaining[..], "say 'anything'");
             assert_eq!(&context.indexed[&0].plain, "say 'anything'");
@@ -225,7 +237,7 @@ mod tests {
             remaining: Some(remaining),
             context,
             ..
-        }) = matcher.try_match(input.into())
+        }) = matcher.try_match(input.into(), MatcherMode::FullLine)
         {
             assert_eq!(&remaining[..], "say '\x1b[32manything\x1b[m'");
             assert_eq!(&context.indexed[&0].plain, "say 'anything'");
@@ -255,7 +267,7 @@ mod tests {
             remaining,
             context,
             consumed,
-        }) = matcher.try_match(input.into())
+        }) = matcher.try_match(input.into(), MatcherMode::FullLine)
         {
             assert!(consumed);
             assert_eq!(remaining, None);
@@ -286,7 +298,7 @@ mod tests {
             remaining: Some(remaining),
             context,
             consumed,
-        }) = matcher.try_match(input.into())
+        }) = matcher.try_match(input.into(), MatcherMode::FullLine)
         {
             assert!(consumed);
             assert_eq!(&remaining[..], "just  you know!");
@@ -317,7 +329,7 @@ mod tests {
             remaining,
             context,
             consumed,
-        }) = matcher.try_match(input.into())
+        }) = matcher.try_match(input.into(), MatcherMode::FullLine)
         {
             assert!(consumed);
             assert_eq!(remaining, None);
@@ -336,7 +348,8 @@ mod tests {
         let input = "wrap alpastor";
 
         let matcher: Matcher = spec.try_into().unwrap();
-        if let MatchResult::Matched(MatchedResult { context, .. }) = matcher.try_match(input.into())
+        if let MatchResult::Matched(MatchedResult { context, .. }) =
+            matcher.try_match(input.into(), MatcherMode::FullLine)
         {
             assert_eq!(&context.named[&"burrito".to_string()].plain, "alpastor");
         } else {
@@ -353,6 +366,9 @@ mod tests {
         let input = "saranwrap alpastor";
 
         let matcher: Matcher = spec.try_into().unwrap();
-        assert_matches!(matcher.try_match(input.into()), MatchResult::Ignored(_));
+        assert_matches!(
+            matcher.try_match(input.into(), MatcherMode::FullLine),
+            MatchResult::Ignored(_)
+        );
     }
 }

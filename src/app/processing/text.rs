@@ -64,7 +64,7 @@ impl TextMutator {
                 if mode < configured.mode {
                     return PerformMutateResult::Ignored(text);
                 }
-                match configured.matcher.try_match(text) {
+                match configured.matcher.try_match(text, mode) {
                     MatchResult::Ignored(ansi) => PerformMutateResult::Ignored(ansi),
                     MatchResult::Matched(matched) => {
                         PerformMutateResult::Matched(configured, matched)
