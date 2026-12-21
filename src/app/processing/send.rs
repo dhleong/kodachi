@@ -5,7 +5,7 @@ use crate::{
     daemon::notifications::MatchContext,
 };
 
-use super::ansi::Ansi;
+use super::{ansi::Ansi, text::MatcherMode};
 
 const MAX_RECURSION: usize = 100;
 
@@ -79,7 +79,7 @@ impl SendTextProcessor {
         let mut to_match: Ansi = input.clone().into();
         let mut unchanged = true;
         for matcher in &self.matchers {
-            match matcher.matcher.try_match(to_match) {
+            match matcher.matcher.try_match(to_match, MatcherMode::FullLine) {
                 MatchResult::Ignored(ignored) => to_match = ignored,
                 MatchResult::Matched(MatchedResult {
                     context,
